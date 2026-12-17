@@ -61,6 +61,7 @@ from .ernie4_5_moe import *
 from .pixtral import *
 from .ministral import *
 from .amd_aiter import *
+from .ascend_pto_rmsnorm import *
 from .mxfp4 import *
 from .conversion_mapping_rescope import *
 from .bitsandbytes import *
@@ -74,8 +75,10 @@ from .fp8_uncontained_weights import *
 from .fp8_partial_block_dequant import *
 from .flex_attention_bwd import *
 from .inductor_stride_guard import *
+from .grouped_mm_fallback_backward import *
 from .inductor_nonowning_inplace import *
 from .remote_code_vlm import *
+from .vl_video_rope_index import *
 # Eager fallback for backward in checkpointing; imported by name as utils exports extra names.
 from .utils import (
     eager_fallback_state,
