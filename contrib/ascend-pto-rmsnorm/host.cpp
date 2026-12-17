@@ -9,7 +9,7 @@
 #include <acl/acl_rt.h>
 #include <cstring>
 
-extern "C" int launch_rmsnorm(void*, void*, void*, void*, uint32_t, float);
+extern "C" int launch_qwen3_rmsnorm(void*, void*, void*, void*, uint32_t, uint32_t, float);
 
 namespace {
 bool supported(const at::Tensor& t) {
@@ -25,9 +25,14 @@ bool supported(const at::Tensor& t) {
 
 std::optional<at::Tensor> rms_norm(const at::Tensor& x, const at::Tensor& weight, double eps) {
     if (x.device().type() != c10::DeviceType::PrivateUse1 || x.device() != weight.device() ||
-        x.dim() == 0 || x.size(-1) != 2048 || weight.sizes() != at::IntArrayRef({2048}) ||
-        x.numel() == 0 || x.numel() / 2048 > 98304 || weight.requires_grad() ||
+        x.dim() == 0 || x.numel() == 0 || weight.requires_grad() ||
         at::GradMode::is_enabled() || !(static_cast<float>(eps) > 0 && eps <= 0.001))
+        return std::nullopt;
+    const auto width = x.size(-1);
+    const bool hidden = width == 2048 && x.numel() / 2048 <= 98304;
+    const bool decode = width == 128 && x.dim() == 4 && x.size(0) <= 4 &&
+                        x.size(1) == 1 && x.size(2) <= 32;
+    if ((!hidden && !decode) || weight.dim() != 1 || weight.size(0) != width)
         return std::nullopt;
     // no_grad allows forward AD. Delegate dual inputs to the original operation.
     if (!c10::InferenceMode::is_enabled() &&
@@ -51,8 +56,9 @@ std::optional<at::Tensor> rms_norm(const at::Tensor& x, const at::Tensor& weight
     weight.record_stream(stream.unwrap());
     // Retain the tensors until submission on the consumer stream.
     at_npu::native::OpCommand::RunOpApi("UnslothPTORMSNorm", [=]() {
-        return launch_rmsnorm(handle, x.data_ptr(), weight.data_ptr(), out.data_ptr(),
-                              static_cast<uint32_t>(x.numel() / 2048), static_cast<float>(eps));
+        return launch_qwen3_rmsnorm(handle, x.data_ptr(), weight.data_ptr(), out.data_ptr(),
+                                    static_cast<uint32_t>(x.numel() / width),
+                                    static_cast<uint32_t>(width), static_cast<float>(eps));
     });
     return out;
 }

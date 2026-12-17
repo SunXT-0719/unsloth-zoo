@@ -5,7 +5,6 @@
 
 namespace {
 using namespace pto;
-constexpr uint32_t width = 2048;
 
 #if defined(__CCE_AICORE__) && !defined(__DAV_CUBE__)
 template <unsigned int N>
@@ -26,6 +25,7 @@ AICORE inline void fold_square(unsigned int offset) {
 // partials and odd partials separately before the final addition.
 template <unsigned Offset, unsigned Limit, class Output>
 AICORE inline void sum_short_rows(Output& sum) {
+    constexpr unsigned width = 2048;
     constexpr unsigned groups = 40;  // 37 partials padded to a full 32-byte block.
     constexpr unsigned cols = 56;
     constexpr unsigned bytes = groups * cols * sizeof(float);
@@ -67,8 +67,26 @@ AICORE inline void sum_short_rows(Output& sum) {
     TROWSUM(sum, even, work);
 }
 
+template <uint32_t width, unsigned Offset, unsigned Limit, class Output>
+AICORE inline void reduce_squares(Output& sum, uint32_t rows) {
+    if constexpr (width == 2048) {
+        if (rows == 2 || rows == 3) {
+            sum_short_rows<Offset, Limit>(sum);
+            return;
+        }
+    }
+    fold_square<width>(Offset);
+    using Lanes = Tile<TileType::Vec, float, 1, 64, BLayout::RowMajor, 1, 64>;
+    Lanes lanes, tmp;
+    TASSIGN(lanes, Offset);
+    TASSIGN(tmp, Offset + width * sizeof(float));
+    TROWSUM(sum, lanes, tmp);
+}
+
+template <uint32_t width>
 AICORE inline void norm_row(__gm__ bfloat16_t* x, __gm__ bfloat16_t* weight,
                             __gm__ bfloat16_t* out, float epsilon, uint32_t rows) {
+    static_assert(width == 128 || width == 2048);
     using BF = Tile<TileType::Vec, bfloat16_t, 1, width, BLayout::RowMajor, 1, width>;
     using FP = Tile<TileType::Vec, float, 1, width, BLayout::RowMajor, 1, width>;
     using Row = Tile<TileType::Vec, float, 1, 8, BLayout::RowMajor, 1, 1>;
@@ -105,21 +123,12 @@ AICORE inline void norm_row(__gm__ bfloat16_t* x, __gm__ bfloat16_t* weight,
     pipe_barrier(PIPE_V);
     TMUL(square, fx, fx);
     pipe_barrier(PIPE_V);
-    // Match the reduction order of eager BF16 RMSNorm for width 2048.
+    // Match the reduction order of eager BF16 RMSNorm for both widths.
     // Different FP32 association can move a result across a BF16 midpoint.
     TMULS(square, square, 1.0f / width);
     pipe_barrier(PIPE_V);
     constexpr unsigned square_offset = 3 * bf + 2 * fp;
-    if (rows == 2 || rows == 3) {
-        sum_short_rows<square_offset, scalars>(sum_column);
-    } else {
-        fold_square<width>(square_offset);
-        using Lanes = Tile<TileType::Vec, float, 1, 64, BLayout::RowMajor, 1, 64>;
-        Lanes lanes, tmp;
-        TASSIGN(lanes, square_offset);
-        TASSIGN(tmp, square_offset + fp);
-        TROWSUM(sum_column, lanes, tmp);
-    }
+    reduce_squares<width, square_offset, scalars>(sum_column, rows);
     pipe_barrier(PIPE_V);
     TADDS(sum, sum, epsilon);
     pipe_barrier(PIPE_V);
@@ -147,6 +156,7 @@ AICORE inline void norm_row(__gm__ bfloat16_t* x, __gm__ bfloat16_t* weight,
 }
 #endif
 
+template <uint32_t width>
 __global__ AICORE void rmsnorm(__gm__ bfloat16_t* x, __gm__ bfloat16_t* weight,
                                __gm__ bfloat16_t* out, uint32_t rows, uint32_t blocks,
                                float epsilon) {
@@ -156,17 +166,24 @@ __global__ AICORE void rmsnorm(__gm__ bfloat16_t* x, __gm__ bfloat16_t* weight,
     set_vector_mask(uint64_t(-1), uint64_t(-1));
     for (uint32_t row = get_block_idx(); row < rows; row += blocks) {
         const uint64_t offset = uint64_t(row) * width;
-        norm_row(x + offset, weight, out + offset, epsilon, rows);
+        norm_row<width>(x + offset, weight, out + offset, epsilon, rows);
     }
 #endif
 }
 }  // namespace
 
-extern "C" int launch_rmsnorm(void* stream, void* x, void* weight, void* out,
-                              uint32_t rows, float epsilon) {
+extern "C" int launch_qwen3_rmsnorm(void* stream, void* x, void* weight, void* out,
+                                    uint32_t rows, uint32_t width, float epsilon) {
     const uint32_t blocks = std::min(rows, 40u);
-    rmsnorm<<<blocks, nullptr, stream>>>(static_cast<bfloat16_t*>(x),
-                                        static_cast<bfloat16_t*>(weight),
-                                        static_cast<bfloat16_t*>(out), rows, blocks, epsilon);
+    auto* input = static_cast<bfloat16_t*>(x);
+    auto* weights = static_cast<bfloat16_t*>(weight);
+    auto* output = static_cast<bfloat16_t*>(out);
+    if (width == 128) {
+        rmsnorm<128><<<blocks, nullptr, stream>>>(input, weights, output, rows, blocks, epsilon);
+    } else if (width == 2048) {
+        rmsnorm<2048><<<blocks, nullptr, stream>>>(input, weights, output, rows, blocks, epsilon);
+    } else {
+        return -1;
+    }
     return rtPeekAtLastError(RT_THREAD_LEVEL);
 }

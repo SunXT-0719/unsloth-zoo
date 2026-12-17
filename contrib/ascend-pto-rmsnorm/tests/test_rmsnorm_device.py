@@ -98,3 +98,26 @@ def test_forward_ad_falls_back(backend, index):
         assert ad.unpack_dual(args[index]).tangent is not None
         assert torch.ops.unsloth_pto_rmsnorm.forward(*args, 1e-6) is None
         assert op(*args, 1e-6) is None
+
+
+@pytest.mark.parametrize("batch,heads", [(1, 2), (1, 3), (1, 8), (1, 16), (4, 32)])
+def test_single_token_head_norm(backend, batch, heads):
+    torch, rms_norm = backend
+    generator = torch.Generator().manual_seed(3407)
+    with torch.inference_mode():
+        shape = (batch, 1, heads, 128)
+        x = torch.randn(shape, dtype=torch.bfloat16, generator=generator).npu()
+        weight = torch.randn(128, dtype=torch.bfloat16, generator=generator).npu()
+        result = rms_norm(x, weight, 1e-6)
+        assert result is not None and result.data_ptr() != x.data_ptr()
+        assert torch.equal(result.view(torch.int16), reference(x, weight).view(torch.int16))
+
+
+@pytest.mark.parametrize("shape", [(1, 128), (1, 1, 128), (5, 1, 8, 128),
+                                   (1, 2, 8, 128), (1, 1, 33, 128)])
+def test_other_head_layouts_fall_back(backend, shape):
+    torch, rms_norm = backend
+    with torch.inference_mode():
+        x = torch.zeros(shape, device="npu", dtype=torch.bfloat16)
+        weight = torch.ones(128, device=x.device, dtype=x.dtype)
+        assert rms_norm(x, weight, 1e-6) is None
