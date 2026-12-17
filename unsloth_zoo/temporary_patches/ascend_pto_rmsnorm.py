@@ -69,6 +69,8 @@ def patch_qwen3_pto_rmsnorm(phase = "post_compile"):
             and type(hidden_states) is torch.Tensor and hidden_states.device.type == "npu"
             and hidden_states.dtype == torch.bfloat16 and hidden_states.ndim > 0
             and (hidden_states.shape[-1] == 2048 or (
+                hidden_states.ndim == 3 and hidden_states.shape[-1] in (1024, 4096)
+            ) or (
                 hidden_states.ndim == 4 and hidden_states.shape[1] == 1
                 and hidden_states.shape[-1] == 128
             ))
