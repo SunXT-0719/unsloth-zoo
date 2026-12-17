@@ -1,11 +1,12 @@
 # Ascend PTO RMSNorm
 
 Build this optional backend on Linux AArch64 in the same environment that runs Unsloth.
-It provides a forward-only, width-2048 BF16 RMSNorm for frozen Qwen3 inference on
+It provides forward-only BF16 RMSNorm for frozen Qwen3 inference on
 Ascend910_9362. It uses FP32 accumulation and rounds the normalized activations
-to BF16 before multiplying by the BF16 weights. The reduction order for two
-or three rows (the product of all leading dimensions) matches the distinct
-FP32 mean used by eager RMSNorm on the tested stack.
+to BF16 before multiplying by the BF16 weights. For width 2048,
+the reduction order for two or three rows (the product of all leading
+dimensions) follows the distinct FP32 mean used by eager RMSNorm on this
+stack. Single-token head normalization uses the 128-wide reduction.
 
 The source build uses the CANN 8.5.0 toolkit, BiSheng targeting dav-c220-vec,
 PyTorch 2.6.0, torch-npu 2.6.0.post3, CPython 3.11 and the PTO-ISA headers from
@@ -31,9 +32,11 @@ the same platform wheel.
 The callable `unsloth_pto_rmsnorm.rms_norm(x, weight, eps)` returns a fresh tensor
 for the supported operator and `None` when a caller should use its native path.
 Inputs must be contiguous BF16 tensors on the same NPU, in ND or NCHW storage,
-zero storage offset and 32-byte alignment. The last dimension is 2048, with
-1 through 98,304 rows, a frozen 2048-element weight, and positive epsilon up to
-0.001. Call with gradient recording disabled. Device submission failures propagate.
+zero storage offset and 32-byte alignment. Each 2048-wide input may have up
+to 98,304 rows. Single-token Q and K projections may instead have shape
+`[batch, 1, heads, 128]` with up to 4 batches and 32 heads. Empty inputs fall
+back. Use a frozen vector matching the last dimension and positive epsilon up
+to 0.001. Call with gradient recording disabled. Device submission failures propagate.
 
 For Qwen3 inference already running in eager mode, set both variables before
 importing Unsloth:

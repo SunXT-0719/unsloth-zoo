@@ -68,7 +68,10 @@ def patch_qwen3_pto_rmsnorm(phase = "post_compile"):
             and not self.training and not torch.is_grad_enabled()
             and type(hidden_states) is torch.Tensor and hidden_states.device.type == "npu"
             and hidden_states.dtype == torch.bfloat16 and hidden_states.ndim > 0
-            and hidden_states.shape[-1] == 2048
+            and (hidden_states.shape[-1] == 2048 or (
+                hidden_states.ndim == 4 and hidden_states.shape[1] == 1
+                and hidden_states.shape[-1] == 128
+            ))
             and type(self.weight) in (torch.Tensor, torch.nn.Parameter)
             and self.weight.dtype == torch.bfloat16 and not self.weight.requires_grad
         ):
