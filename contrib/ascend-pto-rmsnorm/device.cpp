@@ -20,14 +20,14 @@ AICORE inline void fold_square(unsigned int offset) {
     }
 }
 
-// On the tested A3 stack, eager mean reduces two- and three-row inputs
-// in 56-column groups. Fold partials 32..36 into 0..4, then sum even
-// partials and odd partials separately before the final addition.
-template <unsigned Offset, unsigned Limit, class Output>
+// The A3 eager reduction groups a few short batches differently.
+// Use the matching chunk size, fold partials 32..39 into 0..7, then
+// sum even and odd partials separately before the final addition.
+template <uint32_t width, unsigned Offset, unsigned Limit, class Output>
 AICORE inline void sum_short_rows(Output& sum) {
-    constexpr unsigned width = 2048;
-    constexpr unsigned groups = 40;  // 37 partials padded to a full 32-byte block.
-    constexpr unsigned cols = 56;
+    static_assert(width == 2048 || width == 4096);
+    constexpr unsigned groups = 40;
+    constexpr unsigned cols = width == 2048 ? 56 : 104;
     constexpr unsigned bytes = groups * cols * sizeof(float);
     constexpr unsigned partials = Offset + 2 * bytes;
     constexpr unsigned pad = groups * cols - width;
@@ -69,9 +69,9 @@ AICORE inline void sum_short_rows(Output& sum) {
 
 template <uint32_t width, unsigned Offset, unsigned Limit, class Output>
 AICORE inline void reduce_squares(Output& sum, uint32_t rows) {
-    if constexpr (width == 2048) {
-        if (rows == 2 || rows == 3) {
-            sum_short_rows<Offset, Limit>(sum);
+    if constexpr (width == 2048 || width == 4096) {
+        if ((width == 2048 && (rows == 2 || rows == 3)) || (width == 4096 && rows >= 2 && rows <= 7)) {
+            sum_short_rows<width, Offset, Limit>(sum);
             return;
         }
     }
@@ -86,7 +86,7 @@ AICORE inline void reduce_squares(Output& sum, uint32_t rows) {
 template <uint32_t width>
 AICORE inline void norm_row(__gm__ bfloat16_t* x, __gm__ bfloat16_t* weight,
                             __gm__ bfloat16_t* out, float epsilon, uint32_t rows) {
-    static_assert(width == 128 || width == 2048);
+    static_assert(width == 128 || width == 1024 || width == 2048 || width == 4096);
     using BF = Tile<TileType::Vec, bfloat16_t, 1, width, BLayout::RowMajor, 1, width>;
     using FP = Tile<TileType::Vec, float, 1, width, BLayout::RowMajor, 1, width>;
     using Row = Tile<TileType::Vec, float, 1, 8, BLayout::RowMajor, 1, 1>;
@@ -123,7 +123,7 @@ AICORE inline void norm_row(__gm__ bfloat16_t* x, __gm__ bfloat16_t* weight,
     pipe_barrier(PIPE_V);
     TMUL(square, fx, fx);
     pipe_barrier(PIPE_V);
-    // Match the reduction order of eager BF16 RMSNorm for both widths.
+    // Match the reduction order of eager BF16 RMSNorm.
     // Different FP32 association can move a result across a BF16 midpoint.
     TMULS(square, square, 1.0f / width);
     pipe_barrier(PIPE_V);
@@ -180,8 +180,12 @@ extern "C" int launch_qwen3_rmsnorm(void* stream, void* x, void* weight, void* o
     auto* output = static_cast<bfloat16_t*>(out);
     if (width == 128) {
         rmsnorm<128><<<blocks, nullptr, stream>>>(input, weights, output, rows, blocks, epsilon);
+    } else if (width == 1024) {
+        rmsnorm<1024><<<blocks, nullptr, stream>>>(input, weights, output, rows, blocks, epsilon);
     } else if (width == 2048) {
         rmsnorm<2048><<<blocks, nullptr, stream>>>(input, weights, output, rows, blocks, epsilon);
+    } else if (width == 4096) {
+        rmsnorm<4096><<<blocks, nullptr, stream>>>(input, weights, output, rows, blocks, epsilon);
     } else {
         return -1;
     }

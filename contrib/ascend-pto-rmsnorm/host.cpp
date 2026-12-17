@@ -30,9 +30,11 @@ std::optional<at::Tensor> rms_norm(const at::Tensor& x, const at::Tensor& weight
         return std::nullopt;
     const auto width = x.size(-1);
     const bool hidden = width == 2048 && x.numel() / 2048 <= 98304;
+    const bool extra = (width == 1024 || width == 4096) && x.dim() == 3 &&
+                       x.size(0) <= 4 && x.numel() / width <= 512;
     const bool decode = width == 128 && x.dim() == 4 && x.size(0) <= 4 &&
                         x.size(1) == 1 && x.size(2) <= 32;
-    if ((!hidden && !decode) || weight.dim() != 1 || weight.size(0) != width)
+    if ((!hidden && !extra && !decode) || weight.dim() != 1 || weight.size(0) != width)
         return std::nullopt;
     // no_grad allows forward AD. Delegate dual inputs to the original operation.
     if (!c10::InferenceMode::is_enabled() &&

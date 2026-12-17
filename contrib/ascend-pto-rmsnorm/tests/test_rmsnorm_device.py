@@ -121,3 +121,29 @@ def test_other_head_layouts_fall_back(backend, shape):
         x = torch.zeros(shape, device="npu", dtype=torch.bfloat16)
         weight = torch.ones(128, device=x.device, dtype=x.dtype)
         assert rms_norm(x, weight, 1e-6) is None
+
+
+@pytest.mark.parametrize("width", [1024, 4096])
+@pytest.mark.parametrize("batch,length", [(1, 1), (1, 2), (1, 3), (1, 4), (4, 1), (1, 5), (1, 6),
+                                           (1, 7), (1, 8), (2, 3), (3, 2), (1, 512), (4, 128)])
+def test_additional_hidden_widths(backend, width, batch, length):
+    torch, rms_norm = backend
+    generator = torch.Generator().manual_seed(9413)
+    with torch.inference_mode():
+        x = torch.randn((batch, length, width), dtype=torch.bfloat16, generator=generator)
+        x[..., 0] = 840
+        x = x.npu()
+        weight = torch.randn(width, dtype=torch.bfloat16, generator=generator).npu()
+        result = rms_norm(x, weight, 1e-6)
+        assert result is not None and result.data_ptr() != x.data_ptr()
+        assert torch.equal(result.view(torch.int16), reference(x, weight).view(torch.int16))
+
+
+@pytest.mark.parametrize("shape", [(4, 1024), (1, 1, 1, 4096), (5, 1, 1024),
+                                   (1, 513, 4096), (2, 512, 1024), (1, 0, 4096)])
+def test_other_hidden_layouts_fall_back(backend, shape):
+    torch, rms_norm = backend
+    with torch.inference_mode():
+        x = torch.zeros(shape, device="npu", dtype=torch.bfloat16)
+        weight = torch.ones(shape[-1], device=x.device, dtype=x.dtype)
+        assert rms_norm(x, weight, 1e-6) is None

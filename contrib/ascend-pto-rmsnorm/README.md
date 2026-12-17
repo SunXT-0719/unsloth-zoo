@@ -33,7 +33,10 @@ The callable `unsloth_pto_rmsnorm.rms_norm(x, weight, eps)` returns a fresh tens
 for the supported operator and `None` when a caller should use its native path.
 Inputs must be contiguous BF16 tensors on the same NPU, in ND or NCHW storage,
 zero storage offset and 32-byte alignment. Each 2048-wide input may have up
-to 98,304 rows. Single-token Q and K projections may instead have shape
+to 98,304 rows. Widths 1024 and 4096 also support three-dimensional inputs
+of shape [batch, length, width] with up to 4 sequences and 512 total rows.
+At width 4096, 2 to 7 rows use 104-column chunks to match eager reduction.
+Single-token Q and K projections may instead have shape
 `[batch, 1, heads, 128]` with up to 4 batches and 32 heads. Empty inputs fall
 back. Use a frozen vector matching the last dimension and positive epsilon up
 to 0.001. Call with gradient recording disabled. Device submission failures propagate.
